@@ -21,8 +21,12 @@ from matplotlib.patches import Patch
 SEVERITY = ["77186", "77284", "78551", "95018"]
 VULNERABILITY = ["75101", "75102", "75103", "75104", "75105",
                  "75106", "75109", "75110", "75111"]
+EXCLUDED_SEVERITY = ["92019"]          # Châtenay-Malabry
+EXCLUDED_VULNERABILITY = ["75112"]     # Paris 12e
 
-COLORS = {"severity": "#d1495b", "vulnerability": "#2e86ab", "other": "#ececec"}
+COLORS = {"severity": "#d1495b", "vulnerability": "#2e86ab", "other": "#ececec",
+          "severity_excl": "#f3c6cc", "vulnerability_excl": "#bcdcea"}
+HATCH = {"severity_excl": COLORS["severity"], "vulnerability_excl": COLORS["vulnerability"]}
 EDGE = "#b5b5b5"
 GEO_API = "https://geo.api.gouv.fr/communes"
 
@@ -50,7 +54,10 @@ def load_communes(cache_dir: Path) -> gpd.GeoDataFrame:
     gdf["rule"] = "other"
     gdf.loc[gdf["code"].isin(SEVERITY), "rule"] = "severity"
     gdf.loc[gdf["code"].isin(VULNERABILITY), "rule"] = "vulnerability"
-    missing = set(SEVERITY + VULNERABILITY) - set(gdf["code"])
+    gdf.loc[gdf["code"].isin(EXCLUDED_SEVERITY), "rule"] = "severity_excl"
+    gdf.loc[gdf["code"].isin(EXCLUDED_VULNERABILITY), "rule"] = "vulnerability_excl"
+    missing = (set(SEVERITY + VULNERABILITY + EXCLUDED_SEVERITY + EXCLUDED_VULNERABILITY)
+               - set(gdf["code"]))
     if missing:
         raise ValueError(f"Codes not found in the commune outlines: {sorted(missing)}")
     return gdf
@@ -58,6 +65,11 @@ def load_communes(cache_dir: Path) -> gpd.GeoDataFrame:
 
 def draw(gdf: gpd.GeoDataFrame, ax, linewidth: float) -> None:
     gdf.plot(ax=ax, color=gdf["rule"].map(COLORS), edgecolor=EDGE, linewidth=linewidth)
+    plt.rcParams["hatch.linewidth"] = 1.0
+    for rule, colour in HATCH.items():               # excluded: light tint + hatching
+        sub = gdf[gdf["rule"] == rule]
+        sub.plot(ax=ax, facecolor="none", edgecolor=colour, hatch="////", linewidth=0)
+        sub.boundary.plot(ax=ax, color=colour, linewidth=1.0)
 
 
 def main() -> None:
@@ -85,10 +97,17 @@ def main() -> None:
                     textcoords="offset points", ha="center",
                     fontsize=9, fontweight="bold",
                     arrowprops=dict(arrowstyle="-", color="#333333", lw=0.6))
+    for _, row in gdf[gdf["rule"] == "severity_excl"].iterrows():
+        p = row.geometry.representative_point()
+        ax.annotate(f"{row['nom']}\n(excluded)", (p.x, p.y), xytext=(-95, 28),
+                    textcoords="offset points", ha="center", fontsize=8.5,
+                    fontstyle="italic", color="#7a1f2b",
+                    arrowprops=dict(arrowstyle="-", color="#333333", lw=0.6))
 
     # Paris inset (arrondissements are too small to see on the full map)
     paris = deps.loc["75"].geometry
-    x0, y0, x1, y1 = paris.buffer(1500).bounds
+    zoom = paris.union(gdf[gdf["code"].isin(EXCLUDED_SEVERITY)].union_all())
+    x0, y0, x1, y1 = zoom.buffer(1500).bounds
     ins = ax.inset_axes([0.0, 0.0, 0.36, 0.33])
     draw(gdf, ins, linewidth=0.4)
     deps.boundary.plot(ax=ins, color="#333333", linewidth=1.0)
@@ -96,6 +115,14 @@ def main() -> None:
         p = row.geometry.representative_point()
         ins.text(p.x, p.y, str(int(row["code"]) - 75100), fontsize=7, ha="center",
                  va="center", color="white", fontweight="bold")
+    for _, row in gdf[gdf["rule"] == "vulnerability_excl"].iterrows():
+        p = row.geometry.representative_point()
+        ins.text(p.x, p.y, str(int(row["code"]) - 75100), fontsize=7, ha="center", va="center",
+                 color="#14506b", fontweight="bold", linespacing=0.9)
+    for _, row in gdf[gdf["rule"] == "severity_excl"].iterrows():
+        p = row.geometry.representative_point()
+        ins.text(p.x + 2200, p.y, "Châtenay-Malabry", fontsize=7, ha="left", va="center",
+                 color="#7a1f2b", fontweight="bold", linespacing=0.9)
     ins.set_xlim(x0, x1)
     ins.set_ylim(y0, y1)
     ins.set_xticks([])
@@ -104,17 +131,22 @@ def main() -> None:
     ins.set_ylabel("")
     for s in ins.spines.values():
         s.set_edgecolor("#333333")
-    ins.set_title("Paris (arrondissements)", fontsize=9)
+    ins.set_title("Paris (arrondissements) and south-west inner ring", fontsize=9)
     ax.indicate_inset_zoom(ins, edgecolor="#333333")
 
     ax.set_axis_off()
-    ax.set_title("Communes selected by each rule, Île-de-France (2023–2025)",
+    ax.set_title("Selected and excluded communes by rule, Île-de-France (2023–2025)",
                  fontsize=14, fontweight="bold", loc="left")
     ax.legend(handles=[Patch(color=COLORS["severity"], label=f"Severity ({len(SEVERITY)})"),
                        Patch(color=COLORS["vulnerability"],
                              label=f"Vulnerability ({len(VULNERABILITY)})"),
+                       Patch(facecolor=COLORS["severity_excl"], edgecolor=COLORS["severity"],
+                             hatch="////", label=f"Severity, excluded ({len(EXCLUDED_SEVERITY)})"),
+                       Patch(facecolor=COLORS["vulnerability_excl"],
+                             edgecolor=COLORS["vulnerability"], hatch="////",
+                             label=f"Vulnerability, excluded ({len(EXCLUDED_VULNERABILITY)})"),
                        Patch(facecolor=COLORS["other"], edgecolor=EDGE, label="Not selected")],
-              loc="upper right", frameon=False, fontsize=10)
+              loc="lower right", frameon=False, fontsize=10)
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
