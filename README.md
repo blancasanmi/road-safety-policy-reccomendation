@@ -372,9 +372,6 @@ gives the same samples and the same tables without coding the comments again.
 
 ## Use of AI tools
 
-- **No large language model (LLM) is part of the proposed workflow.** The two rules are
-  transparent calculations on public data. The comments are read and coded by people, and
-  the keyword codebook is a set of plain regular expressions.
 - **During the project, an AI assistant (Claude) was used as a helper:**
   - to write and review code;
   - to draft the first labels of the sampled comments, which the group then read and
