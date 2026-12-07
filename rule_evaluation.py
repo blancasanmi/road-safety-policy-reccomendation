@@ -1,7 +1,9 @@
 """
 rule_evaluation.py
 ==================
-Compares the priority rules under the same budget (10 communes) for section 5 of the report.
+Compares our two priority rules, and only those two, for section 5 of the report:
+    severity       killed + hospitalised per 100 accidents
+    vulnerability  % of accidents with at least one pedestrian, cyclist or PMD user
 
 It reuses the loader (`baac.py`), the cache (`cache/`), the Île-de-France filter and the commune
 aggregation (`commune_analysis.py`) and the ranking (`commune_rankings.py`). It does not change
@@ -9,18 +11,15 @@ any of their outputs: everything it writes goes to `data/evaluation/`.
 
 What it computes
 ----------------
-1. Alternatives: the 2025 top 10 of five rules, two rates (our rules) and three counts:
-       severity       killed + hospitalised per 100 accidents        (our rule)
-       vulnerability  % of accidents with a pedestrian, cyclist or PMD user (our rule)
-       total_cas      killed + hospitalised + lightly injured people
-       severe_cas     killed + hospitalised people
-       vru_cas        injured pedestrians, cyclists and PMD users
-   plus our two actual selections (communes in the top 10 of a rule in BOTH 2024 and 2025).
+1. Selections: our two actual selections (communes in the top 10 of a rule in BOTH 2024 and
+   2025: 4 for severity, 9 for vulnerability) and, to compare the two rules under the same
+   budget, the 2025 top 10 of each rule.
 2. Coverage: the share of all Île-de-France casualties of a year that occur in each selection,
    in total, by road-user group and by age group, for all casualties and for severe ones.
    Measured in 2023, 2024 and 2025 with the selections kept fixed. 2024 and 2025 are labelled
    in-sample. A stability check selects on the 2023 top 10 and measures 2024 and 2025.
-3. Overlap: shared communes and Jaccard index between every pair of selections.
+3. Overlap, one table per rule: shared communes and Jaccard index between our stable selection
+   and the top 10 of 2023, 2024 and 2025 (how much the list changes from year to year).
 4. Sensitivity: our 2024+2025 selection with thresholds of 20 and 50 accidents (instead of 30)
    and with a top 5 and a top 15 (instead of a top 10).
 
@@ -53,7 +52,7 @@ log = logging.getLogger(__name__)
 
 YEARS = (2023, 2024, 2025)          # years we measure; 2022 is left out on purpose
 SELECTION_YEARS = (2024, 2025)      # our selection = top N in both of these years
-LIST_YEAR = 2025                    # year of the top-10 lists of the alternative rules
+LIST_YEAR = 2025                    # year of the same-budget top-10 lists
 CHECK_YEAR = 2023                   # stability check: select on this year, measure later ones
 MIN_ACCIDENTS = 30
 TOP_N = 10
@@ -85,7 +84,6 @@ VEHICLE_GROUPS = {
 ROAD_USER_ORDER = ["pedestrian", "cyclist", "pmd", "m2w", "car", "other"]
 ROAD_USER_LABELS = {"pedestrian": "Ped.", "cyclist": "Cyclist", "pmd": "PMD",
                     "m2w": "M2W", "car": "Car", "other": "Other"}
-VRU_GROUPS = ("pedestrian", "cyclist", "pmd")
 
 AGE_BINS = [(0, 17, "0-17"), (18, 24, "18-24"), (25, 64, "25-64"), (65, 120, "65+")]
 AGE_ORDER = [b[2] for b in AGE_BINS] + ["unknown"]
@@ -96,26 +94,9 @@ for _group, _codes in VEHICLE_GROUPS.items():      # every code must be a known 
 # ----------------------------------------------------------------------
 # Rules
 # ----------------------------------------------------------------------
-TOTAL_CAS = RankingRule(
-    name="total_cas", title="total casualties",
-    subtitle="Killed + hospitalised + lightly injured people",
-    metric="total_casualties",
-    columns={"dep": "Dept", "accidents": "Accidents", "total_casualties": "Casualties"})
-SEVERE_CAS = RankingRule(
-    name="severe_cas", title="severe casualties",
-    subtitle="Killed + hospitalised people",
-    metric="severe_casualties",
-    columns={"dep": "Dept", "accidents": "Accidents", "severe_casualties": "Severe casualties"})
-VRU_CAS = RankingRule(
-    name="vru_cas", title="VRU casualties",
-    subtitle="Injured pedestrians, cyclists and PMD users",
-    metric="vru_casualties",
-    columns={"dep": "Dept", "accidents": "Accidents", "vru_casualties": "VRU casualties"})
-
-RULES = (SEVERITY, VULNERABILITY, TOTAL_CAS, SEVERE_CAS, VRU_CAS)
-RULE_LABELS = {"severity": "Severity rate", "vulnerability": "Vulnerability rate",
-               "total_cas": "Total casualties", "severe_cas": "Severe casualties",
-               "vru_cas": "VRU casualties"}
+# Only our two rules, as defined in commune_rankings.py
+RULES = (SEVERITY, VULNERABILITY)
+RULE_LABELS = {"severity": "Severity", "vulnerability": "Vulnerability"}
 
 
 @dataclass(frozen=True)
@@ -126,7 +107,7 @@ class Selection:
     short: str           # very short label (overlap matrix)
     rule: str            # rule name
     chosen_on: str       # e.g. "2025" or "2024+2025"
-    kind: str            # "alternative", "our selection" or "stability check"
+    kind: str            # "our selection", "same budget" or "stability check"
     communes: frozenset
 
 
@@ -192,7 +173,7 @@ class CacheOnlyLoader(DataGouvLoader):
 class YearData:
     year: int
     accidents: int              # Île-de-France accidents
-    by_commune: pd.DataFrame    # CommuneAggregator.by_commune() + the three count columns
+    by_commune: pd.DataFrame    # CommuneAggregator.by_commune()
     persons: pd.DataFrame       # one row per casualty: com, severe, road_user, age_group
 
 
@@ -229,21 +210,13 @@ def load_year(year: int, loader: DataGouvLoader) -> YearData:
     })
     persons = people[people["casualty"]].drop(columns="casualty").reset_index(drop=True)
 
-    # The three count rules, per commune
-    counts = pd.DataFrame({
-        "total_casualties": persons.groupby("com").size(),
-        "severe_casualties": persons[persons["severe"]].groupby("com").size(),
-        "vru_casualties": persons[persons["road_user"].isin(VRU_GROUPS)].groupby("com").size(),
-    })
-    by = by.join(counts).fillna({c: 0 for c in counts.columns})
-    by[list(counts.columns)] = by[list(counts.columns)].astype(int)
-
-    # Checks: same totals as the aggregation and as the report
+    # Checks: same totals as the commune aggregation and as the report
     n_acc = int(by["accidents"].sum())
     assert n_acc == REPORT_ACCIDENTS[year], f"{year}: {n_acc} accidents, report says {REPORT_ACCIDENTS[year]}"
-    assert (by["severe_casualties"] == by["killed"] + by["hospitalised"]).all(), "severe count mismatch"
-    assert (by["total_casualties"]
-            == by["killed"] + by["hospitalised"] + by["light_injury"]).all(), "casualty count mismatch"
+    assert len(persons) == by[["killed", "hospitalised", "light_injury"]].to_numpy().sum(), \
+        "casualty count differs from the commune aggregation"
+    assert persons["severe"].sum() == by[["killed", "hospitalised"]].to_numpy().sum(), \
+        "severe count differs from the commune aggregation"
     log.info("%s: %s accidents, %s casualties", year, f"{n_acc:,}", f"{len(persons):,}")
     return YearData(year, n_acc, by, persons)
 
@@ -280,25 +253,37 @@ def our_selection(data: dict[int, YearData], rule: RankingRule,
 
 
 def build_selections(data: dict[int, YearData]) -> tuple[list[Selection], list[Selection]]:
-    """(main selections, stability-check selections)."""
-    shorts = {"severity": "SR", "vulnerability": "VR", "total_cas": "TC",
-              "severe_cas": "SC", "vru_cas": "VC"}
-    main = [Selection(f"{r.name}_top10_{LIST_YEAR}", f"{RULE_LABELS[r.name]} top 10",
-                      shorts[r.name], r.name, str(LIST_YEAR), "alternative",
-                      frozenset(top_communes(data[LIST_YEAR].by_commune, LIST_YEAR, r)["com"]))
-            for r in RULES]
-    for rule, short in ((SEVERITY, "OS"), (VULNERABILITY, "OV")):
+    """(main selections, stability-check selections).
+
+    Main: our selection of each rule, then the 2025 top 10 of each rule (same budget of 10).
+    """
+    main = []
+    for rule in RULES:
         communes = our_selection(data, rule)
         assert communes == EXPECTED_SELECTION[rule.name], (
             f"Our {rule.name} selection changed: {sorted(communes)}")
-        main.append(Selection(f"our_{rule.name}", f"Our {rule.name} selection ({len(communes)})",
-                              short, rule.name, "+".join(map(str, SELECTION_YEARS)),
-                              "our selection", communes))
-    check = [Selection(f"{r.name}_top10_{CHECK_YEAR}", f"{RULE_LABELS[r.name]} top 10",
-                       shorts[r.name], r.name, str(CHECK_YEAR), "stability check",
-                       frozenset(top_communes(data[CHECK_YEAR].by_commune, CHECK_YEAR, r)["com"]))
-             for r in RULES]
+        main.append(Selection(f"our_{rule.name}", f"{RULE_LABELS[rule.name]}: our selection",
+                              f"{rule.name[0].upper()}-stable", rule.name,
+                              "+".join(map(str, SELECTION_YEARS)), "our selection", communes))
+
+    main += [top10_selection(data, r, LIST_YEAR, "same budget") for r in RULES]
+    check = [top10_selection(data, r, CHECK_YEAR, "stability check") for r in RULES]
     return main, check
+
+
+def top10_selection(data: dict[int, YearData], rule: RankingRule, year: int,
+                    kind: str) -> Selection:
+    """The top 10 of one rule in one year, as a Selection (short label e.g. 'S-25')."""
+    return Selection(f"{rule.name}_top10_{year}", f"{RULE_LABELS[rule.name]}: top 10 {year}",
+                     f"{rule.name[0].upper()}-{year % 100}", rule.name, str(year), kind,
+                     frozenset(top_communes(data[year].by_commune, year, rule)["com"]))
+
+
+def overlap_sets(data: dict[int, YearData], main: list[Selection]) -> dict[str, list[Selection]]:
+    """For each rule: our stable selection, then its top 10 of 2023, 2024 and 2025."""
+    return {rule.name: [next(s for s in main if s.key == f"our_{rule.name}")]
+            + [top10_selection(data, rule, y, "yearly top 10") for y in YEARS]
+            for rule in RULES}
 
 
 def top_lists(data: dict[int, YearData], names: dict[str, str]) -> pd.DataFrame:
@@ -318,7 +303,8 @@ def top_lists(data: dict[int, YearData], names: dict[str, str]) -> pd.DataFrame:
 def status(sel: Selection, year: int) -> str:
     if sel.kind == "stability check":
         return f"stability check (selected on {CHECK_YEAR})"
-    return "in-sample" if year in SELECTION_YEARS else "earlier year, not used to select"
+    # 2023 is not a selection year, but we looked at it in the stability checks: not a test
+    return "in-sample" if year in SELECTION_YEARS else "stability-check year, not a selection year"
 
 
 def coverage(data: dict[int, YearData], main: list[Selection],
@@ -356,7 +342,7 @@ def coverage_wide(cov: pd.DataFrame) -> pd.DataFrame:
                      + cov["group"])
     keys = ["selection", "label", "kind", "chosen_on", "n_communes", "year", "status", "casualties"]
     wide = cov.set_index(keys + ["column"])["share"].unstack("column").reset_index()
-    # keep the order in which the selections were built (alternatives, ours, checks)
+    # keep the order in which the selections were built (ours, same budget, checks)
     position = {key: i for i, key in enumerate(cov["selection"].unique())}
     wide = (wide.assign(_pos=wide["selection"].map(position))
             .sort_values(["casualties", "year", "_pos"]).drop(columns="_pos"))
@@ -456,14 +442,13 @@ def tex_top_lists(lists: pd.DataFrame) -> str:
                 cells.append("")
                 continue
             t = row.iloc[0]
-            value = f"{t['value']:.1f}" if r in (SEVERITY, VULNERABILITY) else f"{int(t['value'])}"
-            cells.append(f"{tex(short_name(t['name']))} ({value})")
+            cells.append(f"{tex(short_name(t['name']))} ({t['value']:.1f})")
         body.append(f"{rank} & " + " & ".join(cells) + " \\\\")
     caption = (f"Top {TOP_N} communes of each rule, Île-de-France {LIST_YEAR} "
-               f"(communes with $\\geq$ {MIN_ACCIDENTS} accidents). Value in brackets: "
-               "severe casualties per 100 accidents, \\% of accidents with a VRU, or number of "
-               "casualties. VRU: pedestrian, cyclist or personal mobility device (PMD) user.")
-    return table_env(body, "r" + "l" * len(RULES), caption, "tab:eval-top10", wide=True)
+               f"(communes with $\\geq$ {MIN_ACCIDENTS} accidents). In brackets: killed + "
+               "hospitalised per 100 accidents (severity) and \\% of accidents with at least one "
+               "pedestrian, cyclist or personal mobility device user (vulnerability).")
+    return table_env(body, "r" + "l" * len(RULES), caption, "tab:eval-top10", wide=False)
 
 
 def tex_coverage(wide: pd.DataFrame, totals: pd.DataFrame, main: list[Selection],
@@ -490,8 +475,9 @@ def tex_coverage(wide: pd.DataFrame, totals: pd.DataFrame, main: list[Selection]
         else "severe casualties (killed or hospitalised)"
     caption = (f"Share (\\%) of the Île-de-France {what} of each year that occur in the communes of "
                "each selection, in total, by road-user group and by age group. The selections are "
-               f"fixed: the alternatives are the {LIST_YEAR} top 10 of each rule, ours are the "
-               f"communes in the top 10 in both {SELECTION_YEARS[0]} and {SELECTION_YEARS[1]}. "
+               f"fixed. Our selection: communes in the top 10 of the rule in both "
+               f"{SELECTION_YEARS[0]} and {SELECTION_YEARS[1]}. Top 10 {LIST_YEAR}: the same rule "
+               "with the full budget of 10 communes. "
                f"{SELECTION_YEARS[0]} and {SELECTION_YEARS[1]} are in-sample. The stability check "
                f"selects on the {CHECK_YEAR} top 10; it is not an untouched test. "
                "Ped.: pedestrian; Cyclist incl.\\ e-bike; PMD: personal mobility device "
@@ -501,8 +487,11 @@ def tex_coverage(wide: pd.DataFrame, totals: pd.DataFrame, main: list[Selection]
                      wide=True, before_tabular="\\setlength{\\tabcolsep}{3.5pt}")
 
 
-def tex_overlap(selections: list[Selection], ov: pd.DataFrame) -> str:
-    keys = [s.key for s in selections]
+def tex_overlap(rule: RankingRule, selections: list[Selection], ov: pd.DataFrame) -> str:
+    """One matrix per rule. Values above 0 are in bold so that they stand out from the zeros."""
+    def bold_if_positive(value: float, text: str) -> str:
+        return f"\\textbf{{{text}}}" if value > 0 else text
+
     get = {(r.a, r.b): r for r in ov.itertuples()} | {(r.b, r.a): r for r in ov.itertuples()}
     body = [" & " + " & ".join(s.short for s in selections) + " \\\\", "\\hline"]
     for i, a in enumerate(selections):
@@ -510,16 +499,22 @@ def tex_overlap(selections: list[Selection], ov: pd.DataFrame) -> str:
         for j, b in enumerate(selections):
             if i == j:
                 cells.append(f"({len(a.communes)})")
-            elif j > i:
-                cells.append(str(get[(a.key, b.key)].shared))      # upper: shared communes
-            else:
-                cells.append(f"{get[(a.key, b.key)].jaccard:.2f}")  # lower: Jaccard
+                continue
+            pair = get[(a.key, b.key)]
+            if j > i:                                              # upper: shared communes
+                cells.append(bold_if_positive(pair.shared, str(pair.shared)))
+            else:                                                  # lower: Jaccard
+                cells.append(bold_if_positive(pair.jaccard, f"{pair.jaccard:.2f}"))
         body.append(f"{a.short} & " + " & ".join(cells) + " \\\\")
-    legend = "; ".join(f"{s.short}: {tex(s.label)}" for s in selections)
-    caption = ("Overlap between selections. Above the diagonal: number of shared communes; "
-               "below: Jaccard index (shared / union); diagonal: size of the selection. "
-               f"{legend}. Alternatives are the {LIST_YEAR} top 10.")
-    return table_env(body, "l" + "c" * len(keys), caption, "tab:eval-overlap", wide=False)
+    letter = rule.name[0].upper()
+    caption = (f"Overlap between the {rule.name} selections. Above the diagonal: number of shared "
+               "communes; below: Jaccard index (shared / union); diagonal: size of the selection. "
+               "Values above zero are in bold. "
+               f"{letter}-stable: our selection (top {TOP_N} in both {SELECTION_YEARS[0]} and "
+               f"{SELECTION_YEARS[1]}); {letter}-23, {letter}-24, {letter}-25: top {TOP_N} of "
+               f"{', '.join(map(str, YEARS[:-1]))} and {YEARS[-1]}.")
+    return table_env(body, "l" + "c" * len(selections), caption, f"tab:eval-overlap-{rule.name}",
+                     wide=False)
 
 
 def tex_sensitivity(sens: pd.DataFrame, names: dict[str, str]) -> str:
@@ -574,7 +569,8 @@ def main() -> None:
     cov = coverage(data, main_sel, check_sel)
     wide = coverage_wide(cov)
     totals = idf_totals(data)
-    ov = overlap(main_sel, names)
+    ov_sets = overlap_sets(data, main_sel)
+    ov = {rule: overlap(sels, names) for rule, sels in ov_sets.items()}
     sens = sensitivity(data, names)
 
     pd.DataFrame([{"selection": s.key, "label": s.label, "kind": s.kind, "rule": s.rule,
@@ -585,16 +581,18 @@ def main() -> None:
     cov.to_csv(out / "coverage_long.csv", index=False)
     wide.to_csv(out / "coverage.csv", index=False)
     totals.to_csv(out / "idf_casualty_totals.csv", index=False)
-    ov.to_csv(out / "overlap.csv", index=False)
+    for rule, table in ov.items():
+        table.to_csv(out / f"overlap_{rule}.csv", index=False)
     sens.to_csv(out / "sensitivity.csv", index=False)
 
     tables = {
         f"top10_lists_{LIST_YEAR}.tex": tex_top_lists(lists),
         "coverage_all.tex": tex_coverage(wide, totals, main_sel, check_sel, "all"),
         "coverage_severe.tex": tex_coverage(wide, totals, main_sel, check_sel, "severe"),
-        "overlap.tex": tex_overlap(main_sel, ov),
         "sensitivity.tex": tex_sensitivity(sens, names),
     }
+    for rule in RULES:
+        tables[f"overlap_{rule.name}.tex"] = tex_overlap(rule, ov_sets[rule.name], ov[rule.name])
     for file, text in tables.items():
         (out / file).write_text(text, encoding="utf-8")
 
@@ -602,12 +600,13 @@ def main() -> None:
     pd.set_option("display.width", 200)
     print("\nSelections:")
     for s in main_sel + check_sel:
-        print(f"  {s.kind:<16} {s.chosen_on:<9} {s.label:<32} {sorted(s.communes)}")
+        print(f"  {s.kind:<16} {s.label:<32} {sorted(s.communes)}")
     show = wide[wide["year"] == LIST_YEAR].drop(columns=["selection", "status", "age_unknown"])
     print(f"\nCoverage in {LIST_YEAR} (shares):")
     print(show.round(3).to_string(index=False))
-    print("\nOverlap:")
-    print(ov.drop(columns="shared_communes").round(2).to_string(index=False))
+    for rule, table in ov.items():
+        print(f"\nOverlap, {rule}:")
+        print(table.drop(columns="shared_communes").round(2).to_string(index=False))
     print("\nSensitivity:")
     print(sens.drop(columns="selected").to_string(index=False))
     print(f"\nSaved to {out.resolve()}")
