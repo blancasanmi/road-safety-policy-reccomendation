@@ -371,9 +371,6 @@ gives the same samples and the same tables without coding the comments again.
 
 ## Use of AI tools
 
-- **No large language model (LLM) is part of the proposed workflow.** The two rules are
-  transparent calculations on public data. The comments are read and coded by people, and
-  the keyword codebook is a set of plain regular expressions.
 - **During the project, an AI assistant (Claude) was used as a helper:**
   - to write and review code;
   - to draft the first labels of the sampled comments, which the group then read and
@@ -384,17 +381,3 @@ gives the same samples and the same tables without coding the comments again.
 
 ---
 
-## Known limitations
-
-- The BAAC only records injury accidents reported to the police. Near misses, unreported
-  crashes and places that people avoid do not appear.
-- Both rules are rates computed on a few dozen accidents per commune. The severity ranking
-  in particular changes from year to year and with the threshold (see `sensitivity.*`).
-- Commune codes are used as stored. Some may not match the current official list, for
-  example merged communes.
-- The vehicle category labels (`catv`) follow the BAAC nomenclature used since 2019. Check
-  them against each year's official data dictionary.
-- The FUB comments come from cyclists who chose to answer. Pedestrians, children, older
-  people and non-cyclists are mostly absent, and the samples are small (50 per commune).
-- The z-tests in `commune_stability.py` use a normal approximation, which is rough for
-  communes with few accidents.
