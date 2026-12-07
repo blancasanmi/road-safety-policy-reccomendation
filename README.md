@@ -173,7 +173,6 @@ repository**. Put them next to the notebooks, in `FUB_notebooks/`, before runnin
 |---|---|---|
 | `severity_2025_avec_95018.csv` | Free comments (*Commentaires libres*) for the four severity communes (77186, 77284, 78551, 95018). Columns `entry ID`, `commune ID`, `comment`. | Severity notebook |
 | `severity_92019.csv` | Free comments for Châtenay-Malabry, same columns | Severity notebook |
-| `severity_92049.csv`, `severity_94043.csv`, `severity_93071.csv`, `severity_78440.csv` | Optional: free comments for the other excluded-commune candidates (Montrouge, Le Kremlin-Bicêtre, Sevran, Les Mureaux). Missing files show as empty in the candidates table. | Severity notebook |
 | `vulnerability_2025.csv` | Comments placed on the map in Paris, with `arrondissement_id`, `type_point` (`point_rouge`, `point_vert`, `stationnement`) and `description` | Vulnerability notebook (Paris 10e) |
 | `arr_12_clean_comments.csv` | Comments placed on the map in the Paris file, with a WKT `geometry` and `description` | Vulnerability notebook (Paris 12e, kept when inside the 12e) |
 
